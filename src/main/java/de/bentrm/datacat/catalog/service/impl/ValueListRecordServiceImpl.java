@@ -9,13 +9,13 @@ import de.bentrm.datacat.catalog.domain.XtdProperty;
 import de.bentrm.datacat.catalog.domain.XtdUnit;
 import de.bentrm.datacat.catalog.domain.XtdValue;
 import de.bentrm.datacat.catalog.repository.OrderedValueRepository;
+import de.bentrm.datacat.catalog.repository.RecordRepositories;
+import de.bentrm.datacat.catalog.repository.UnitRepository;
 import de.bentrm.datacat.catalog.repository.ValueListRepository;
 import de.bentrm.datacat.catalog.service.CatalogCleanupService;
 import de.bentrm.datacat.catalog.service.ValueListRecordService;
 import de.bentrm.datacat.catalog.service.ValueRecordService;
-import de.bentrm.datacat.catalog.service.dto.Relationships.UnitDtoProjection;
 import de.bentrm.datacat.catalog.service.dto.Relationships.ValueDtoProjection;
-import de.bentrm.datacat.catalog.service.dto.Relationships.ValuesDtoProjection;
 import de.bentrm.datacat.catalog.service.ConceptRecordService;
 import de.bentrm.datacat.catalog.service.LanguageRecordService;
 import de.bentrm.datacat.catalog.service.OrderedValueRecordService;
@@ -32,14 +32,12 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
 
-import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.StreamSupport;
 
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -53,30 +51,37 @@ import org.springframework.data.support.PageableExecutionUtils;
 public class ValueListRecordServiceImpl extends AbstractSimpleRecordServiceImpl<XtdValueList, ValueListRepository>
         implements ValueListRecordService {
 
-    @Autowired
-    private OrderedValueRecordService orderedValueRecordService;
+    private final OrderedValueRecordService orderedValueRecordService;
 
-    @Autowired
-    private LanguageRecordService languageRecordService;
+    private final LanguageRecordService languageRecordService;
 
-    @Autowired
-    private UnitRecordService unitRecordService;
+    private final UnitRecordService unitRecordService;
 
-    @Autowired
-    private PropertyRecordService propertyRecordService;
+    private final PropertyRecordService propertyRecordService;
 
-    @Autowired
-    private ConceptRecordService conceptRecordService;
+    private final ConceptRecordService conceptRecordService;
 
-    @Autowired
-    private ValueRecordService valueRecordService;
+    private final ValueRecordService valueRecordService;
 
-    @Autowired
-    private OrderedValueRepository orderedValueRepository;
+    private final OrderedValueRepository orderedValueRepository;
+
+    private final UnitRepository unitRepository;
 
     public ValueListRecordServiceImpl(Neo4jTemplate neo4jTemplate, ValueListRepository repository,
-            CatalogCleanupService cleanupService) {
-        super(XtdValueList.class, neo4jTemplate, repository, cleanupService);
+            OrderedValueRecordService orderedValueRecordService, LanguageRecordService languageRecordService,
+            UnitRecordService unitRecordService, PropertyRecordService propertyRecordService,
+            ConceptRecordService conceptRecordService, ValueRecordService valueRecordService,
+            OrderedValueRepository orderedValueRepository, UnitRepository unitRepository,
+            CatalogCleanupService cleanupService, RecordRepositories repos) {
+        super(XtdValueList.class, neo4jTemplate, repository, cleanupService, repos);
+        this.orderedValueRecordService = orderedValueRecordService;
+        this.languageRecordService = languageRecordService;
+        this.unitRecordService = unitRecordService;
+        this.propertyRecordService = propertyRecordService;
+        this.conceptRecordService = conceptRecordService;
+        this.valueRecordService = valueRecordService;
+        this.orderedValueRepository = orderedValueRepository;
+        this.unitRepository = unitRepository;
     }
 
     @Override
@@ -226,26 +231,30 @@ public class ValueListRecordServiceImpl extends AbstractSimpleRecordServiceImpl<
     public @NotNull XtdValueList setRelatedRecords(@NotBlank String recordId,
             @NotEmpty List<@NotBlank String> relatedRecordIds, @NotNull SimpleRelationType relationType) {
 
-        final XtdValueList valueList = getRepository().findByIdWithDirectRelations(recordId)
-                .orElseThrow(() -> new IllegalArgumentException("No record with id " + recordId + " found."));
+        if (!getRepository().existsById(recordId)) {
+            throw new IllegalArgumentException("No record with id " + recordId + " found.");
+        }
 
         switch (relationType) {
         case Unit -> {
-            if (valueList.getUnit() != null) {
+            if (getRepository().hasUnitAssigned(recordId)) {
                 throw new IllegalArgumentException("ValueList already has a Unit assigned.");
-            } else if (relatedRecordIds.size() != 1) {
-                throw new IllegalArgumentException("Exactly one Unit must be assigned to a ValueList.");
-            } else {
-                final XtdUnit unit = unitRecordService.findByIdWithDirectRelations(relatedRecordIds.get(0)).orElseThrow(
-                        () -> new IllegalArgumentException("No record with id " + relatedRecordIds.get(0) + " found."));
-                valueList.setUnit(unit);
             }
-            neo4jTemplate.saveAs(valueList, UnitDtoProjection.class);
+            if (relatedRecordIds.size() != 1) {
+                throw new IllegalArgumentException("Exactly one Unit must be assigned to a ValueList.");
+            } 
+            if (!unitRepository.existsById(relatedRecordIds.get(0))) {
+                throw new IllegalArgumentException("No Unit with id " + relatedRecordIds.get(0) + " found.");
+            }
+            getRepository().attachUnit(recordId, relatedRecordIds.get(0));
+        
         }
         default -> conceptRecordService.setRelatedRecords(recordId, relatedRecordIds, relationType);
         }
 
-        log.trace("Updated relationship: {}", valueList);
+        XtdValueList valueList = new XtdValueList();
+        valueList.setId(recordId);
+        log.trace("Updated relationship {} from: {}", relationType, recordId);
         return valueList;
     }
 
@@ -255,35 +264,41 @@ public class ValueListRecordServiceImpl extends AbstractSimpleRecordServiceImpl<
             @NotEmpty List<@NotBlank String> relatedRecordIds, @NotNull SimpleRelationType relationType,
             Integer orderNumber) {
 
-        final XtdValueList valueList = getRepository().findByIdWithDirectRelations(recordId)
-                .orElseThrow(() -> new IllegalArgumentException("No record with id " + recordId + " found."));
+        // final XtdValueList valueList = getRepository().findByIdWithDirectRelations(recordId)
+        //         .orElseThrow(() -> new IllegalArgumentException("No record with id " + recordId + " found."));
+        XtdValueList valueList = new XtdValueList();
+        valueList.setId(recordId);
 
         final Iterable<XtdValue> items = valueRecordService.findAllEntitiesById(relatedRecordIds);
         final List<XtdValue> related = StreamSupport.stream(items.spliterator(), false).collect(Collectors.toList());
 
-        Set<XtdOrderedValue> orderedValues = new HashSet<>();
+        // Set<XtdOrderedValue> orderedValues = new HashSet<>();
         if (orderNumber == null) {
-            orderNumber = 0;
-            for (XtdOrderedValue orderd : valueList.getValues()) {
-                orderNumber = Math.max(orderNumber, orderd.getOrder());
-            }
+            // orderNumber = 0;
+            // for (XtdOrderedValue orderd : valueList.getValues()) {
+            //     orderNumber = Math.max(orderNumber, orderd.getOrder());
+            // }
+            orderNumber = getRepository().findMaxOrderForValueList(recordId) + 1;
         } else {
             orderNumber -= 1;
         }
+
         for (XtdValue value : related) {
             orderNumber += 1;
             XtdOrderedValue orderedValue = new XtdOrderedValue();
             // orderedValue.setOrderedValue(value);
             orderedValue.setOrder(orderNumber);
             orderedValueRepository.save(orderedValue);
-            orderedValues.add(orderedValue);
+            // orderedValues.add(orderedValue);
 
             orderedValue.setOrderedValue(value);
             neo4jTemplate.saveAs(orderedValue, ValueDtoProjection.class);
+
+            getRepository().attachOrderedValue(recordId, orderedValue.getId());
         }
 
-        valueList.getValues().addAll(orderedValues);
-        neo4jTemplate.saveAs(valueList, ValuesDtoProjection.class);
+        // valueList.getValues().addAll(orderedValues);
+        // neo4jTemplate.saveAs(valueList, ValuesDtoProjection.class);
 
         log.trace("Updated relationship: {}", valueList);
         return valueList;

@@ -5,15 +5,15 @@ import de.bentrm.datacat.catalog.domain.SimpleRelationType;
 import de.bentrm.datacat.catalog.domain.XtdSymbol;
 import de.bentrm.datacat.catalog.domain.XtdText;
 import de.bentrm.datacat.catalog.domain.XtdSubject;
+import de.bentrm.datacat.catalog.repository.RecordRepositories;
+import de.bentrm.datacat.catalog.repository.SubjectRepository;
 import de.bentrm.datacat.catalog.repository.SymbolRepository;
 import de.bentrm.datacat.catalog.service.CatalogCleanupService;
 import de.bentrm.datacat.catalog.service.SubjectRecordService;
 import de.bentrm.datacat.catalog.service.SymbolRecordService;
 import de.bentrm.datacat.catalog.service.TextRecordService;
-import de.bentrm.datacat.catalog.service.dto.Relationships.SubjectDtoProjection;
 import lombok.extern.slf4j.Slf4j;
 
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -40,16 +40,23 @@ public class SymbolRecordServiceImpl
         extends AbstractSimpleRecordServiceImpl<XtdSymbol, SymbolRepository>
         implements SymbolRecordService {
 
-            @Autowired
-            private SubjectRecordService subjectRecordService;
+            private final SubjectRecordService subjectRecordService;
 
-            @Autowired
-            private TextRecordService textRecordService;
+            private final TextRecordService textRecordService;
+
+            private final SubjectRepository subjectRepository;
 
     public SymbolRecordServiceImpl(Neo4jTemplate neo4jTemplate,
                                      SymbolRepository repository,
-                                     CatalogCleanupService cleanupService) {
-        super(XtdSymbol.class, neo4jTemplate, repository, cleanupService);
+                                        SubjectRecordService subjectRecordService,
+                                        TextRecordService textRecordService,
+                                        SubjectRepository subjectRepository,
+                                     CatalogCleanupService cleanupService,
+                                     RecordRepositories repos) {
+        super(XtdSymbol.class, neo4jTemplate, repository, cleanupService, repos);
+        this.subjectRecordService = subjectRecordService;
+        this.textRecordService = textRecordService;
+        this.subjectRepository = subjectRepository;
     }
 
     @Override
@@ -139,24 +146,30 @@ public class SymbolRecordServiceImpl
     public @NotNull XtdSymbol setRelatedRecords(@NotBlank String recordId,
                                                     @NotEmpty List<@NotBlank String> relatedRecordIds, @NotNull SimpleRelationType relationType) {
 
-        final XtdSymbol symbol = getRepository().findByIdWithDirectRelations(recordId).orElseThrow(() -> new IllegalArgumentException("No record with id " + recordId + " found."));
+        if (!getRepository().existsById(recordId)) {
+            throw new IllegalArgumentException("No record with id " + recordId + " found.");
+        }
 
         switch (relationType) {
             case Subject -> {
-                if (symbol.getSubject() != null) {
+                if (getRepository().hasSubject(recordId)) {
                     throw new IllegalArgumentException("Symbol already has a subject assigned.");
-                } else if (relatedRecordIds.size() != 1) {
+                } 
+                if (relatedRecordIds.size() != 1) {
                     throw new IllegalArgumentException("Exactly one subject must be assigned.");
-                } else {
-                    final XtdSubject subject = subjectRecordService.findByIdWithDirectRelations(relatedRecordIds.get(0)).orElseThrow(() -> new IllegalArgumentException("No record with id " + relatedRecordIds.get(0) + " found."));
-                    symbol.setSubject(subject);
+                } 
+                String subjectId = relatedRecordIds.get(0);
+                if (!subjectRepository.existsById(subjectId)) {
+                    throw new IllegalArgumentException("No subject with id " + subjectId + " found.");
                 }
-                neo4jTemplate.saveAs(symbol, SubjectDtoProjection.class);
+                getRepository().attachSubject(recordId, subjectId);
             }
             default -> log.error("Unsupported relation type: {}", relationType);
         }
 
-        log.trace("Updated relationship: {}", symbol);
+        XtdSymbol symbol = new XtdSymbol();
+        symbol.setId(recordId);
+        log.trace("Updated relationship {} from: {}", relationType, recordId);
         return symbol;
     }
 }

@@ -10,9 +10,9 @@ import de.bentrm.datacat.catalog.service.value.HierarchyValue;
 import de.bentrm.datacat.catalog.specification.CatalogRecordSpecification;
 import de.bentrm.datacat.graphql.dto.CatalogRecordStatistics;
 import de.bentrm.datacat.graphql.dto.CatalogStatistics;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.neo4j.core.Neo4jClient;
@@ -30,37 +30,29 @@ import java.util.stream.Collectors;
 @Validated
 @Transactional(readOnly = true)
 @Service
+@RequiredArgsConstructor
 public class CatalogServiceImpl implements CatalogService {
 
-    @Autowired
-    Neo4jTemplate neo4jTemplate;
+    private final Neo4jTemplate neo4jTemplate;
 
-    @Autowired
-    Neo4jClient neo4jClient;
+    private final Neo4jClient neo4jClient;
 
     // Cache for entity classes to avoid repeated reflection lookups
     private static final Map<String, Class<? extends XtdRoot>> ENTITY_CLASS_CACHE = new HashMap<>();
 
-    @Autowired
-    private TagRepository tagRepository;
+    private final TagRepository tagRepository;
 
-    @Autowired
-    private CatalogRecordRepository catalogRecordRepository;
+    private final CatalogRecordRepository catalogRecordRepository;
 
-    @Autowired
-    private RootRepository rootRepository;
+    private final RootRepository rootRepository;
 
-    @Autowired
-    private ObjectRepository objectRepository;
+    private final ObjectRepository objectRepository;
 
-    @Autowired
-    private ConceptRepository conceptRepository;
+    private final ConceptRepository conceptRepository;
 
-    @Autowired
-    private TextRepository textRepository;
+    private final TextRepository textRepository;
 
-    @Autowired
-    private ExternalDocumentRepository externalDocumentRepository;
+    private final ExternalDocumentRepository externalDocumentRepository;
 
     @Override
     public CatalogStatistics getStatistics() {
@@ -108,12 +100,17 @@ public class CatalogServiceImpl implements CatalogService {
     @Transactional
     @Override
     public CatalogRecord addTag(String entryId, String tagId) {
-        CatalogRecord item = catalogRecordRepository.findByIdWithDirectRelations(entryId)
-                .orElseThrow(() -> new IllegalArgumentException("No record with id " + entryId + " found."));
-        final Tag tag = tagRepository.findByIdWithDirectRelations(tagId)
-                .orElseThrow(() -> new IllegalArgumentException("No record with tag " + tagId + " found."));
-        item.addTag(tag);
-        neo4jTemplate.saveAs(item, CatalogRecordDtoProjection.class);
+        if (!catalogRecordRepository.existsById(entryId)) {
+            throw new IllegalArgumentException("No record with id " + entryId + " found.");
+        }
+        if (!tagRepository.existsById(tagId)) {
+            throw new IllegalArgumentException("No record with tag " + tagId + " found.");
+        }
+
+        catalogRecordRepository.attachTag(entryId, tagId);
+
+        CatalogRecord item = new CatalogRecord() {};
+        item.setId(entryId);
         return item;
     }
 
@@ -561,5 +558,19 @@ public class CatalogServiceImpl implements CatalogService {
         log.debug("getNamesForMultipleIds completed: Loaded {} names for {}/{} objects in {}ms (language: {}, with fallback)", 
                   namesMap.size(), namesMap.size(), objectIds.size(), duration, languageCode);
         return namesMap;
+    }
+
+    @Override
+    public Optional<CatalogRecordType> getEntryTypeById(String id) {
+        String label = catalogRecordRepository.findPrimaryLabelById(id);
+        if (label == null) {
+            return Optional.empty();
+        }
+        for (CatalogRecordType type : CatalogRecordType.values()) {
+            if (type.getLabel().equals(label)) {
+                return Optional.of(type);
+            }
+        }
+        return Optional.empty();
     }
 }

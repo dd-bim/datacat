@@ -6,6 +6,7 @@ import de.bentrm.datacat.catalog.domain.XtdRelationshipToSubject;
 import de.bentrm.datacat.catalog.domain.XtdRelationshipType;
 import de.bentrm.datacat.catalog.domain.XtdSubject;
 import de.bentrm.datacat.catalog.domain.Enums.XtdRelationshipKindEnum;
+import de.bentrm.datacat.catalog.repository.RecordRepositories;
 import de.bentrm.datacat.catalog.repository.RelationshipToSubjectRepository;
 import de.bentrm.datacat.catalog.repository.RelationshipTypeRepository;
 import de.bentrm.datacat.catalog.service.CatalogCleanupService;
@@ -14,8 +15,6 @@ import de.bentrm.datacat.catalog.service.RelationshipTypeRecordService;
 import de.bentrm.datacat.catalog.service.SubjectRecordService;
 import de.bentrm.datacat.catalog.service.dto.Relationships.ConnectingSubjectDtoProjection;
 import de.bentrm.datacat.catalog.service.dto.Relationships.RelationshipTypeDtoProjection;
-import de.bentrm.datacat.catalog.service.dto.Relationships.ScopeSubjectsDtoProjection;
-import de.bentrm.datacat.catalog.service.dto.Relationships.TargetSubjectsDtoProjection;
 import de.bentrm.datacat.catalog.service.ObjectRecordService;
 import lombok.extern.slf4j.Slf4j;
 
@@ -28,7 +27,6 @@ import java.util.List;
 import java.util.stream.Collectors;
 import java.util.stream.StreamSupport;
 
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.data.neo4j.core.Neo4jTemplate;
 
@@ -44,32 +42,27 @@ public class RelationshipToSubjectRecordServiceImpl
         extends AbstractSimpleRecordServiceImpl<XtdRelationshipToSubject, RelationshipToSubjectRepository>
         implements RelationshipToSubjectRecordService {
 
-            @Autowired
-            @Lazy
-            private SubjectRecordService subjectRecordService;
+            private final SubjectRecordService subjectRecordService;
 
-            @Autowired
-            private ObjectRecordService objectRecordService;
+            private final ObjectRecordService objectRecordService;
 
-            @Autowired
-            private RelationshipTypeRecordService relationshipTypeRecordService;
+            private final RelationshipTypeRecordService relationshipTypeRecordService;
 
-            @Autowired
-            private RelationshipTypeRepository relationshipTypeRepository;
-
-            @Autowired
-            private de.bentrm.datacat.catalog.repository.LanguageRepository languageRepository;
-
-            @Autowired
-            private de.bentrm.datacat.catalog.repository.TextRepository textRepository;
-
-            @Autowired
-            private de.bentrm.datacat.catalog.repository.MultiLanguageTextRepository multiLanguageTextRepository;
+            private final RelationshipTypeRepository relationshipTypeRepository;
 
     public RelationshipToSubjectRecordServiceImpl(Neo4jTemplate neo4jTemplate,
                                      RelationshipToSubjectRepository repository,
-                                     CatalogCleanupService cleanupService) {
-        super(XtdRelationshipToSubject.class, neo4jTemplate, repository, cleanupService);
+                                        @Lazy SubjectRecordService subjectRecordService,
+                                        ObjectRecordService objectRecordService,
+                                        RelationshipTypeRecordService relationshipTypeRecordService,
+                                        RelationshipTypeRepository relationshipTypeRepository,
+                                        CatalogCleanupService cleanupService,
+                                        RecordRepositories repos) {
+        super(XtdRelationshipToSubject.class, neo4jTemplate, repository, cleanupService, repos);
+        this.subjectRecordService = subjectRecordService;
+        this.objectRecordService = objectRecordService;
+        this.relationshipTypeRecordService = relationshipTypeRecordService;
+        this.relationshipTypeRepository = relationshipTypeRepository;
     }
 
     @Transactional
@@ -89,7 +82,9 @@ public class RelationshipToSubjectRecordServiceImpl
             log.trace("Set relating record with id: {}", relatingRecordId);
 
             log.trace("Setting related records with ids: {}", relatedRecordIds);
-            newRecord = this.setRelatedRecords(newRecord, relatedRecordIds);
+            for (String relatedRecordId : relatedRecordIds) {    
+                getRepository().attachTargetSubject(id, relatedRecordId);
+            }
             log.trace("Set related records with ids: {}", relatedRecordIds);
 
             log.trace("Persisted new relationship record with id: {}", newRecord.getId());
@@ -172,7 +167,10 @@ public class RelationshipToSubjectRecordServiceImpl
         Assert.notNull(relationshipKind, "RelationshipKind must be a valid input.");
 
         // Suche nach bestehendem XtdRelationshipType mit exakt diesem Namen und Kind
-        XtdRelationshipType existingType = findRelationshipTypeByNameAndKind(name, relationshipKind);
+        // XtdRelationshipType existingType = findRelationshipTypeByNameAndKind(name, relationshipKind);
+        XtdRelationshipType existingType = relationshipTypeRepository
+            .findByNameAndKind(name, relationshipKind)
+            .orElse(null);
 
         if (existingType != null) {
             // Bestehendes Objekt verwenden
@@ -206,59 +204,14 @@ public class RelationshipToSubjectRecordServiceImpl
         return relationshipToSubject;
     }
 
-    private XtdRelationshipType findRelationshipTypeByNameAndKind(String name, XtdRelationshipKindEnum kind) {
-        // Lade alle XtdRelationshipType mit dem gegebenen Kind
-        Iterable<XtdRelationshipType> allTypes = relationshipTypeRepository.findAll();
-
-        for (XtdRelationshipType type : allTypes) {
-            // Prüfe ob das Kind übereinstimmt
-            if (type.getKind() != kind) {
-                continue;
-            }
-
-            // Lade vollständig mit Neo4jTemplate um names zu bekommen
-            type = neo4jTemplate.findById(type.getId(), XtdRelationshipType.class).orElse(null);
-            if (type == null || type.getNames() == null) {
-                continue;
-            }
-
-            // Prüfe alle Namen
-            for (de.bentrm.datacat.catalog.domain.XtdMultiLanguageText multiLangText : type.getNames()) {
-                if (multiLangText.getTexts() != null) {
-                    for (de.bentrm.datacat.catalog.domain.XtdText text : multiLangText.getTexts()) {
-                        if (name.equals(text.getText())) {
-                            return type;
-                        }
-                    }
-                }
-            }
-        }
-
-        return null;
-    }
-
     @Transactional
     protected XtdRelationshipToSubject setRelatingRecord(@NotNull XtdRelationshipToSubject relationshipRecord,
                                      @NotBlank String relatingRecordId) {
-        final XtdSubject relatingCatalogRecord = subjectRecordService
-                .findByIdWithDirectRelations(relatingRecordId)
-                .orElseThrow(() -> new IllegalArgumentException("No record with id " + relatingRecordId + " found."));
+        XtdSubject relatingCatalogRecord = new XtdSubject();
+        relatingCatalogRecord.setId(relatingRecordId);
+
         relationshipRecord.setConnectingSubject(relatingCatalogRecord);
         neo4jTemplate.saveAs(relationshipRecord, ConnectingSubjectDtoProjection.class);
-        return relationshipRecord;
-    }
-
-    @Transactional
-    @Override
-    public XtdRelationshipToSubject setRelatedRecords(@NotNull XtdRelationshipToSubject relationshipRecord,
-                                     @NotEmpty List<@NotBlank String> relatedRecordIds) {
-        final Iterable<XtdSubject> items = subjectRecordService.findAllEntitiesById(relatedRecordIds);
-        final List<XtdSubject> related = StreamSupport
-                .stream(items.spliterator(), false)
-                .collect(Collectors.toList());
-
-        relationshipRecord.getTargetSubjects().addAll(related);
-        neo4jTemplate.saveAs(relationshipRecord, TargetSubjectsDtoProjection.class);
         return relationshipRecord;
     }
 
@@ -267,26 +220,27 @@ public class RelationshipToSubjectRecordServiceImpl
     public @NotNull XtdRelationshipToSubject setRelatedRecords(@NotBlank String recordId,
                                                     @NotEmpty List<@NotBlank String> relatedRecordIds, @NotNull SimpleRelationType relationType) {
 
-        XtdRelationshipToSubject relationship = getRepository().findByIdWithDirectRelations(recordId).orElseThrow(() -> new IllegalArgumentException("No record with id " + recordId + " found."));
+        if (!getRepository().existsById(recordId)) {
+            throw new IllegalArgumentException("No record with id " + recordId + " found.");
+        }
 
         switch (relationType) {
             case ScopeSubjects -> {
-                final Iterable<XtdSubject> subjects = subjectRecordService.findAllEntitiesById(relatedRecordIds);
-                final List<XtdSubject> relatedSubjects = StreamSupport
-                        .stream(subjects.spliterator(), false)
-                        .collect(Collectors.toList());
-
-                relationship.getScopeSubjects().clear();
-                relationship.getScopeSubjects().addAll(relatedSubjects);
-                neo4jTemplate.saveAs(relationship, ScopeSubjectsDtoProjection.class);
+                for (String subjectId : relatedRecordIds) {
+                    getRepository().attachScopeSubject(recordId, subjectId);
+                }
             }
             case TargetSubjects -> {
-                relationship = setRelatedRecords(relationship, relatedRecordIds);
+                for (String subjectId : relatedRecordIds) {
+                    getRepository().attachTargetSubject(recordId, subjectId);
+                }
             }
             default -> objectRecordService.setRelatedRecords(recordId, relatedRecordIds, relationType);
         }
 
-        log.trace("Updated relationship: {}", relationship);
+        XtdRelationshipToSubject relationship = new XtdRelationshipToSubject();
+        relationship.setId(recordId);
+        log.trace("Updated relationship {} from: {}", relationType, recordId);
         return relationship;
     }
 

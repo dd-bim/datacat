@@ -5,7 +5,6 @@ import java.util.Optional;
 import java.util.stream.Collectors;
 import java.util.stream.StreamSupport;
 
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
@@ -19,10 +18,7 @@ import org.springframework.validation.annotation.Validated;
 
 import de.bentrm.datacat.catalog.domain.*;
 import de.bentrm.datacat.catalog.repository.ConceptRepository;
-import de.bentrm.datacat.catalog.repository.CountryRepository;
-import de.bentrm.datacat.catalog.repository.MultiLanguageTextRepository;
-import de.bentrm.datacat.catalog.repository.RootRepository;
-import de.bentrm.datacat.catalog.repository.TextRepository;
+import de.bentrm.datacat.catalog.repository.RecordRepositories;
 import de.bentrm.datacat.catalog.service.*;
 import de.bentrm.datacat.catalog.service.dto.Relationships.*;
 import de.bentrm.datacat.graphql.input.AddCountryInput;
@@ -41,45 +37,28 @@ import lombok.extern.slf4j.Slf4j;
 public class ConceptRecordServiceImpl extends AbstractSimpleRecordServiceImpl<XtdConcept, ConceptRepository>
         implements ConceptRecordService {
 
-    @Autowired
-    @Lazy
-    private ExternalDocumentRecordService externalDocumentRecordService;
+    private final ExternalDocumentRecordService externalDocumentRecordService;
 
-    @Autowired
-    @Lazy
-    private MultiLanguageTextRecordService multiLanguageTextRecordService;
+    private final MultiLanguageTextRecordService multiLanguageTextRecordService;
 
-    @Autowired
-    @Lazy
-    private CountryRecordService countryRecordService;
+    private final CountryRecordService countryRecordService;
 
-    @Autowired
-    @Lazy
-    private LanguageRecordService languageRecordService;
+    private final LanguageRecordService languageRecordService;
 
-    @Autowired
-    @Lazy
-    private ObjectRecordService objectRecordService;
-
-    @Autowired
-    @Lazy
-    private TextRepository textRepository;
-
-    @Autowired
-    @Lazy
-    private MultiLanguageTextRepository multiLanguageTextRepository;
-
-    @Autowired
-    @Lazy
-    private CountryRepository countryRepository;
-
-    @Autowired
-    @Lazy
-    private RootRepository rootRepository;
+    private final ObjectRecordService objectRecordService;
 
     public ConceptRecordServiceImpl(Neo4jTemplate neo4jTemplate, ConceptRepository repository,
-            CatalogCleanupService cleanupService) {
-        super(XtdConcept.class, neo4jTemplate, repository, cleanupService);
+            CatalogCleanupService cleanupService, 
+            RecordRepositories repos,
+            @Lazy ExternalDocumentRecordService externalDocumentRecordService,
+            @Lazy MultiLanguageTextRecordService multiLanguageTextRecordService, @Lazy CountryRecordService countryRecordService,
+            @Lazy LanguageRecordService languageRecordService, @Lazy ObjectRecordService objectRecordService) {
+        super(XtdConcept.class, neo4jTemplate, repository, cleanupService, repos);
+        this.externalDocumentRecordService = externalDocumentRecordService;
+        this.multiLanguageTextRecordService = multiLanguageTextRecordService;
+        this.countryRecordService = countryRecordService;
+        this.languageRecordService = languageRecordService;
+        this.objectRecordService = objectRecordService;
     }
 
     @Override
@@ -229,33 +208,27 @@ public class ConceptRecordServiceImpl extends AbstractSimpleRecordServiceImpl<Xt
     public @NotNull XtdConcept setRelatedRecords(@NotBlank String recordId,
             @NotEmpty List<@NotBlank String> relatedRecordIds, @NotNull SimpleRelationType relationType) {
 
-        final XtdConcept concept = getRepository().findByIdWithDirectRelations(recordId)
-                .orElseThrow(() -> new IllegalArgumentException("No record with id " + recordId + " found."));
+        if (!getRepository().existsById(recordId)) {
+            throw new IllegalArgumentException("No record with id " + recordId + " found.");
+        }
 
         switch (relationType) {
         case ReferenceDocuments -> {
-            final Iterable<XtdExternalDocument> referenceDocuments = externalDocumentRecordService
-                    .findAllEntitiesById(relatedRecordIds);
-            final List<XtdExternalDocument> relatedReferenceDocuments = StreamSupport
-                    .stream(referenceDocuments.spliterator(), false).collect(Collectors.toList());
-
-            concept.getReferenceDocuments().clear();
-            concept.getReferenceDocuments().addAll(relatedReferenceDocuments);
-            neo4jTemplate.saveAs(concept, ReferenceDocumentsDtoProjection.class);
+            for (String relatedRecordId : relatedRecordIds) {
+                getRepository().attachReferenceDocument(recordId, relatedRecordId);
+            }
         }
         case SimilarTo -> {
-            final Iterable<XtdConcept> similarConcepts = getRepository().findAllEntitiesById(relatedRecordIds);
-            final List<XtdConcept> relatedSimilarConcepts = StreamSupport.stream(similarConcepts.spliterator(), false)
-                    .collect(Collectors.toList());
-
-            concept.getSimilarTo().clear();
-            concept.getSimilarTo().addAll(relatedSimilarConcepts);
-            neo4jTemplate.saveAs(concept, SimilarToDtoProjection.class);
+            for (String relatedRecordId : relatedRecordIds) {
+                getRepository().attachSimilarConcept(recordId, relatedRecordId);
+            }
         }
         default -> objectRecordService.setRelatedRecords(recordId, relatedRecordIds, relationType);
         }
 
-        log.trace("Updated relationship: {}", concept);
+        XtdConcept concept = new XtdConcept() {};
+        concept.setId(recordId);
+        log.trace("Updated relationship {} from: {}", relationType, recordId);
         return concept;
     }
 

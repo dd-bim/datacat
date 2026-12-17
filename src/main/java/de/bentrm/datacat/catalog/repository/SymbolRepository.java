@@ -4,9 +4,8 @@ import de.bentrm.datacat.base.repository.EntityRepository;
 import de.bentrm.datacat.catalog.domain.XtdSymbol;
 
 import org.springframework.data.neo4j.repository.query.Query;
-import org.springframework.stereotype.Repository;
+import org.springframework.data.repository.query.Param;
 
-@Repository
 public interface SymbolRepository extends EntityRepository<XtdSymbol> {
 
     @Query("""
@@ -23,4 +22,15 @@ public interface SymbolRepository extends EntityRepository<XtdSymbol> {
         MATCH (n:XtdSymbol {id: $symbolId})-[:SYMBOL]->(p:XtdText)
         RETURN p.id""")
     String findSymbolText(String symbolId);
+
+    @Query("""
+        MATCH (n:XtdSymbol {id: $symbolId})
+        MATCH (sub:XtdSubject {id: $subjectId})
+        MERGE (n)-[:SUBJECT]->(sub)
+        """)
+    void attachSubject(@Param("symbolId") String symbolId, @Param("subjectId") String subjectId);
+
+    @Query("RETURN EXISTS { MATCH (s:XtdSymbol {id: $symbolId})-[:SUBJECT]->() }")
+    boolean hasSubject(@Param("symbolId") String symbolId);
+
 }

@@ -5,17 +5,16 @@ import de.bentrm.datacat.catalog.domain.SimpleRelationType;
 import de.bentrm.datacat.catalog.domain.XtdRelationshipToProperty;
 import de.bentrm.datacat.catalog.domain.Enums.XtdPropertyRelationshipTypeEnum;
 import de.bentrm.datacat.catalog.domain.XtdProperty;
+import de.bentrm.datacat.catalog.repository.RecordRepositories;
 import de.bentrm.datacat.catalog.repository.RelationshipToPropertyRepository;
 import de.bentrm.datacat.catalog.service.CatalogCleanupService;
 import de.bentrm.datacat.catalog.service.RelationshipToPropertyRecordService;
 import de.bentrm.datacat.catalog.service.dto.RelationshipToPropertyDtoProjection;
 import de.bentrm.datacat.catalog.service.dto.Relationships.ConnectingPropertyDtoProjection;
-import de.bentrm.datacat.catalog.service.dto.Relationships.TargetPropertiesDtoProjection;
 import de.bentrm.datacat.catalog.service.PropertyRecordService;
 import de.bentrm.datacat.catalog.service.ObjectRecordService;
 import lombok.extern.slf4j.Slf4j;
 
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.data.neo4j.core.Neo4jTemplate;
 import org.springframework.stereotype.Service;
@@ -39,17 +38,19 @@ public class RelationshipToPropertyRecordServiceImpl
         extends AbstractSimpleRecordServiceImpl<XtdRelationshipToProperty, RelationshipToPropertyRepository>
         implements RelationshipToPropertyRecordService {
 
-@Autowired
-@Lazy
-private PropertyRecordService propertyRecordService;
+private final PropertyRecordService propertyRecordService;
 
-@Autowired
-private ObjectRecordService objectRecordService;
+private final ObjectRecordService objectRecordService;
 
     public RelationshipToPropertyRecordServiceImpl(Neo4jTemplate neo4jTemplate,
                                      RelationshipToPropertyRepository repository,
-                                     CatalogCleanupService cleanupService) {
-        super(XtdRelationshipToProperty.class, neo4jTemplate, repository, cleanupService);
+                                        @Lazy PropertyRecordService propertyRecordService,
+                                        ObjectRecordService objectRecordService,
+                                     CatalogCleanupService cleanupService,
+                                     RecordRepositories repos) {
+        super(XtdRelationshipToProperty.class, neo4jTemplate, repository, cleanupService, repos);
+        this.propertyRecordService = propertyRecordService;
+        this.objectRecordService = objectRecordService;
     }
 
     @Transactional
@@ -69,7 +70,9 @@ private ObjectRecordService objectRecordService;
             log.trace("Set relating record with id: {}", relatingRecordId);
 
             log.trace("Setting related records with ids: {}", relatedRecordIds);
-            newRecord = this.setRelatedRecords(newRecord, relatedRecordIds);
+            for (String relatedRecordId : relatedRecordIds) {    
+                getRepository().attachTargetProperty(id, relatedRecordId);
+            }
             log.trace("Set related records with ids: {}", relatedRecordIds);
 
             log.trace("Persisted new relationship record with id: {}", newRecord.getId());
@@ -117,34 +120,26 @@ private ObjectRecordService objectRecordService;
 
     @Transactional
     @Override
-    public @NotNull XtdRelationshipToProperty setRelatedRecords(@NotNull XtdRelationshipToProperty relationshipRecord,
-                                     @NotEmpty List<@NotBlank String> relatedRecordIds) {
-        final Iterable<XtdProperty> items = propertyRecordService.findAllEntitiesById(relatedRecordIds);
-        final List<XtdProperty> related = StreamSupport
-                .stream(items.spliterator(), false)
-                .collect(Collectors.toList());
-
-        relationshipRecord.getTargetProperties().addAll(related);
-        neo4jTemplate.saveAs(relationshipRecord, TargetPropertiesDtoProjection.class);
-        return relationshipRecord;
-    }
-
-    @Transactional
-    @Override
     public @NotNull XtdRelationshipToProperty setRelatedRecords(@NotBlank String recordId,
                                                     @NotEmpty List<@NotBlank String> relatedRecordIds, @NotNull SimpleRelationType relationType) {
 
-        XtdRelationshipToProperty relationship = getRepository().findByIdWithDirectRelations(recordId).orElseThrow(() -> new IllegalArgumentException("No record with id " + recordId + " found."));
+        if (!getRepository().existsById(recordId)) {
+            throw new IllegalArgumentException("No record with id " + recordId + " found.");
+        }
 
         switch (relationType) {
 
             case TargetProperties -> {
-                relationship = setRelatedRecords(relationship, relatedRecordIds);
+                for (String propertyId : relatedRecordIds) {
+                    getRepository().attachTargetProperty(recordId, propertyId);
+                }
             }
             default -> objectRecordService.setRelatedRecords(recordId, relatedRecordIds, relationType);
         }
 
-        log.trace("Updated relationship: {}", relationship);
+        XtdRelationshipToProperty relationship = new XtdRelationshipToProperty();
+        relationship.setId(recordId);
+        log.trace("Updated relationship {} from: {}", relationType, recordId);
         return relationship;
     }  
 

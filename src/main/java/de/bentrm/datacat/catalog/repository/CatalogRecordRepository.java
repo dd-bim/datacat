@@ -6,11 +6,9 @@ import de.bentrm.datacat.catalog.domain.Tag;
 import de.bentrm.datacat.graphql.dto.CatalogRecordStatistics;
 
 import org.springframework.data.neo4j.repository.query.Query;
-import org.springframework.stereotype.Repository;
-
+import org.springframework.data.repository.query.Param;
 import java.util.List;
 
-@Repository
 public interface CatalogRecordRepository extends EntityRepository<CatalogRecord> {
 
     // Counts, how many of each concepts are in the database.
@@ -35,4 +33,14 @@ public interface CatalogRecordRepository extends EntityRepository<CatalogRecord>
 
     @Query("MATCH (cr:CatalogRecord{id: $id})-[:TAGGED]->(t:Tag) RETURN t.id as id, t.name as name, t.createdBy as createdBy, t.created as created, t.lastModified as lastModified, t.lastModifiedBy as lastModifiedBy")
     List<Tag> findTagsByCatalogRecordId(String id);
+
+    @Query("""
+            MATCH (item:CatalogRecord {id: $itemId})
+            MATCH (tag:Tag {id: $tagId})
+            MERGE (item)-[:TAGGED]->(tag)
+            """)
+    void attachTag(@Param("itemId") String itemId, @Param("tagId") String tagId);
+
+    @Query("MATCH (o {id: $id}) RETURN labels(o)[-1]")
+    String findPrimaryLabelById(@Param("id") String id);
 }

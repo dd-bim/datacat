@@ -163,6 +163,8 @@ input PropertiesInput {
     comments: [TranslationInput!]
     deprecationExplanation: [TranslationInput!]
     definition: [TranslationInput!]
+    # URI to reference catalog entry in external system
+    referenceUri: String
     """ 
     LanguageCode 
     """
@@ -222,6 +224,11 @@ input CreateRelationshipInput {
     properties: RelationshipPropertiesInput
     fromId: ID!
     toIds: [ID!]!
+}
+
+input AttachConceptsToDictionaryInput {
+    dictionaryId: ID!
+    conceptIds: [ID!]!
 }
 
 type CreateRelationshipPayload {
@@ -410,6 +417,9 @@ type Mutation {
 
     # Creates a new catalog entry of the defined entry type.
     createCatalogEntry(input: CreateCatalogEntryInput!): CreateCatalogEntryPayload
+
+    # Attaches all given XtdObjects to a dictionary in one database operation.
+    attachConceptsToDictionary(input: AttachConceptsToDictionaryInput!): XtdDictionary
 
     # Deletes the entry from the catalog.
     deleteCatalogEntry(input: DeleteCatalogEntryInput!): DeleteCatalogEntryPayload
